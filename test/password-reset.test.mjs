@@ -270,7 +270,7 @@ test('前端：登入頁忘記密碼入口（兩個分頁都顯示）、兩步 m
   // 版本：HTML build = manifest；GS 版本 = 前端要求 = 下載連結
   assert.equal(html.match(/<meta name="cubsbadge-build" content="([^"]+)"/)[1], manifest.build);
   const gsVersion = gs.match(/const CUB_GS_VERSION = '([^']+)'/)[1];
-  assert.equal(gsVersion, '2026.11.20');
+  assert.equal(gsVersion, '2026.12.06');
   assert.ok(html.includes(`gsVersion:'${gsVersion}'`));
   assert.ok(html.includes(`href="apps-script/Code.gs?gs=${gsVersion}"`));
 

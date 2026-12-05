@@ -85,8 +85,9 @@ module.exports = async function handler(req, res) {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 8000);
       let backendUrl = config.backend;
-      let healthUrl = new URL(backendUrl);
+      const healthUrl = new URL(backendUrl);
       healthUrl.searchParams.set('action', 'health');
+      if (config.apikey) healthUrl.searchParams.set('apikey', config.apikey);
       let resp = null;
       try {
         resp = await fetch(healthUrl.toString(), { method: 'GET', redirect: 'follow', signal: controller.signal });
@@ -99,15 +100,21 @@ module.exports = async function handler(req, res) {
       const text = await resp.text();
       let json = null;
       try { json = JSON.parse(text); } catch(e) { json = null; }
+      // 公開 endpoint 絕不原樣反射 GAS 回應（diagnose 含 spreadsheetId／spreadsheetUrl／各表列數），只回白名單摘要
       health.backendLiveCheck = {
         reachable: true,
         httpStatus: resp.status,
         isJson: !!json,
-        preview: text.substring(0, 300),
-        parsed: json,
+        ok: !!(json && json.success !== false),
         diagnosis: null
       };
-      if (json && json.diagnose) health.backendLiveCheck.diagnosis = json.diagnose;
+      if (json && json.diagnose) {
+        health.backendLiveCheck.diagnosis = {
+          allOk: !!json.diagnose.allOk,
+          missing: Array.isArray(json.diagnose.missing) ? json.diagnose.missing.slice(0, 30) : [],
+          isEmpty: !!json.diagnose.isEmpty
+        };
+      }
       if (!json) {
         // 非 JSON 只說明回應格式不符；不能單憑此判定部署 ID 錯誤或 Google 內部原因。
         health.backendLiveCheck.hint = '後端回應唔係 JSON，可能係登入頁、錯誤頁或存取設定問題。' +
@@ -128,11 +135,9 @@ module.exports = async function handler(req, res) {
           let loadJson = null;
           try { loadJson = JSON.parse(loadText); } catch(e) {}
           if (loadJson && loadJson.success) {
-            health.backendLiveCheck.membersCount = (loadJson.members || []).length;
             health.backendLiveCheck.hasRealMembers = (loadJson.members || []).length > 1;
             health.backendLiveCheck.logsSupported = !!loadJson.logsSupported;
             health.backendLiveCheck.logRequestsSupported = !!loadJson.logRequestsSupported;
-            health.backendLiveCheck.progressCount = Object.keys(loadJson.flatProgress || {}).length;
             if (!health.backendLiveCheck.hasRealMembers) {
               health.backendLiveCheck.warning = '⚠️ 後端只回傳 1 個成員 (通常是預設 admin)，表示 Spreadsheet 可能是空的或被重置，或 URL 指向測試用 Sheet，不是真正的 82 旅資料。請檢查 Google Drive 中的真實 82 Sheet ID。';
             }
