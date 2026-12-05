@@ -232,8 +232,8 @@ test('直接入口掣：未設定時現有旅團行為完全不變', () => {
   const login = g.doPost({ parameter: {}, postData: { contents: JSON.stringify({ action: 'login', login_id: '1111111111', password: 'changeme' }) } });
   assert.equal(login.success, true, '直接入口開放時登入照舊');
   assert.ok(String(login.token).length > 10);
-  const load = g.doGet({ parameter: { action: 'load' } });
-  assert.equal(load.success, true);
+  const load = g.doGet({ parameter: { action: 'load', apikey: 'vs_standalone_key_0003' } });
+  assert.equal(load.success, true, '獨立旅團開口時帶 API Key 嘅 load 照舊可用');
   assert.equal(g.doPost({ parameter: {}, postData: { contents: JSON.stringify({ action: 'getAllUsers', token: login.token }) } }).code, 'CHANGE_PASSWORD_REQUIRED');
   assert.equal(g.doPost({ parameter: {}, postData: { contents: JSON.stringify({ action: 'changePassword', token: login.token, old_password: 'changeme', new_password: 'newpass1' }) } }).success, true);
   assert.equal(g.doPost({ parameter: {}, postData: { contents: JSON.stringify({ action: 'getAllUsers', token: login.token }) } }).success, true);

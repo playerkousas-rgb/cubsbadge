@@ -8,8 +8,8 @@
 // 本檔永不生成、永不顯示、永不回傳任何密碼；initializeSheets／showApiKey 只顯示旅團自己嗰隻 API Key。
 // 版本同改動紀錄一律寫喺 docs/CHANGE_LOG_*.md；呢度只保留最新 GS 發佈識別供前端核對，不設逐級升級表。
 // ============================================================
-const CUB_GS_VERSION = '2026.11.20';
-const CUB_GS_RELEASE_DATE = '2026-11-20';
+const CUB_GS_VERSION = '2026.12.06';
+const CUB_GS_RELEASE_DATE = '2026-12-06';
 const CUB_GS_INIT_REQUIRED = false;
 const CUB_GS_INITIALIZED_PROP = 'CUB_GS_INITIALIZED_VERSION';
 function getCubGsReleaseStatus(){
@@ -898,17 +898,23 @@ function doGet(e){
   // 保留帳號 token 與旅系統閘門無關（同 doPost 中央登入路由：唔經旅團登記 Sheet）；一般 token 先受閂口管制
   if(!localLoginAllowed() && !isSuperAdminToken(params.token)) return jsonResponse(linkClosedResponse(action));
   if(action==='load'){
-    const reqKey=params.apikey;
-    const reqToken=params.token;
+    const reqKey=String(params.apikey||'');
+    const reqToken=String(params.token||'');
     if(reqKey && reqKey!==getApiKey()) return jsonResponse({success:false,error:'Invalid API Key'});
-    if(reqToken && !validateToken(reqToken)) return jsonResponse({success:false,error:'Token 無效或過期'});
-    if(reqToken && mustChangePassword_(validateToken(reqToken))) return jsonResponse({success:false,code:'CHANGE_PASSWORD_REQUIRED',error:'請先更改密碼'});
+    const tokId=reqToken?validateToken(reqToken):null;
+    if(reqToken && !tokId) return jsonResponse({success:false,error:'Token 無效或過期'});
+    const keyOk=!!reqKey && reqKey===getApiKey();
+    // 直連 /exec 同樣 fail-closed：零憑證唔可以讀全旅成員及進度
+    if(!keyOk && !tokId) return jsonResponse({success:false,error:'未授權：缺少有效登入憑證',code:'AUTH_REQUIRED',errorCode:'AUTH_REQUIRED',legacyCode:401});
+    if(reqToken && mustChangePassword_(tokId)) return jsonResponse({success:false,code:'CHANGE_PASSWORD_REQUIRED',error:'請先更改密碼'});
     // 有 token 時，待批履歷只回傳該登入者可見範圍（領袖全部；團員只見自己的申報）
     let loadUser=null;
-    if(reqToken){ const ly=validateToken(reqToken); if(ly) loadUser=getUser(ly); }
+    if(tokId) loadUser=getUser(tokId);
     return handleLoad(loadUser);
   }
   if(action==='health' || action==='diagnose' || action==='checkSheets'){
+    // 診斷含 spreadsheetId／spreadsheetUrl／各表列數：只准持有本旅 API Key 嘅 server-to-server 呼叫
+    if(!params.apikey || params.apikey!==getApiKey()) return jsonResponse({success:false,error:'此檢查不可公開使用',code:'AUTH_REQUIRED',legacyCode:401});
     const diag=diagnoseSheets();
     return jsonResponse({success:true,action:action,diagnose:diag,apiKeyConfigured:!!getApiKey(),allowLocalLogin:localLoginAllowed(),downstreamAccess:localLoginAllowed(),timestamp:now()});
   }
@@ -1020,6 +1026,10 @@ function doPost(e){
       }
       const reqKey=body.apikey;
       if(reqKey && reqKey!==getApiKey()) return jsonResponse({success:false,error:'Invalid API Key'});
+      // 進度／其他獎章寫入（含 uncomplete 刪除）：冇 token 時必須帶正確 API Key，直連 /exec 零憑證一律拒絕
+      if((action==='save'||action==='saveOtherBadge') && !body.token && reqKey!==getApiKey()){
+        return jsonResponse({success:false,error:'未授權 - 需 API Key 或有效 Token',code:'AUTH_REQUIRED',errorCode:'AUTH_REQUIRED',legacyCode:401});
+      }
       // 若無 apikey，嘗試 token 驗證作為後備
       if(!reqKey && body.token){
         const tk=validateToken(body.token);
@@ -3439,17 +3449,15 @@ function handleGetDownstreamAccess() {
 // ---------- JSON 吐出（含 hash）+ 直插（保留密碼）----------
 function handleExportAll(body) {
   const includeHash = !!(body.includeHash || body.include_hash || body.withHash || body.with_hash);
-  // 須驗權：含 hash 匯出永遠需 apikey/sig/領袖 token；下游已關閉時即使不含 hash 亦需驗權（防止閂口後被繞過）
-  const needsAuth = includeHash || !getAllowLocalLogin();
-  if (needsAuth) {
-    const hasKey = !!(body.apikey && body.apikey===getApiKey());
-    const hasSig = isSigRequest(body);
-    if (!hasKey && !hasSig) {
-      const ymis = body.token ? validateToken(body.token) : null;
-      if (!ymis) return jsonResponse({success:false, error:'需領袖 token 或 apikey/sig 才可匯出（含hash 或下游已關閉）', code:'NEED_AUTH'});
-      const u = getUser(ymis);
-      if (!u || getRoleLevel(u.role)<40) return jsonResponse({success:false, error:'需領袖權限才可匯出', code:'NEED_LEADER'});
-    }
+  // 須驗權：匯出含全旅 YMIS／姓名／Email（含 hash 更含密碼雜湊），直連 /exec 同樣永遠需要 apikey/sig/領袖 token；
+  // 唔再因 ALLOW_LOCAL_LOGIN 開啟而當不含 hash 係公開（否則知道 /exec 網址即可匿名倒全旅名單）。
+  const hasKey = !!(body.apikey && body.apikey===getApiKey());
+  const hasSig = isSigRequest(body);
+  if (!hasKey && !hasSig) {
+    const ymis = body.token ? validateToken(body.token) : null;
+    if (!ymis) return jsonResponse({success:false, error:'需領袖 token 或 apikey/sig 才可匯出', code:'NEED_AUTH'});
+    const u = getUser(ymis);
+    if (!u || getRoleLevel(u.role)<40) return jsonResponse({success:false, error:'需領袖權限才可匯出', code:'NEED_LEADER'});
   }
   const t = getUsersTable();
   const usersData = [];

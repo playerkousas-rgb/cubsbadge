@@ -39,9 +39,8 @@ const PUBLIC_ACTIONS = new Set([
   'confirmPasswordReset',  // 同上
   'ecSigLogin',            // 上層 HMAC sig 換本 leaf token（授權嚟自 sig，由 GAS 重算驗證；假 sig 照樣被 GAS 拒絕）
   'getLoginMode',          // 登入頁顯示系統狀態
-  'health',                // 健康檢查
-  'diagnose',              // 診斷
-  'checkSheets',           // 診斷
+  // health / diagnose / checkSheets 已移出：GAS 只認 API Key（含 spreadsheetId/URL/各表列數），
+  // 經 proxy 代注入 key 會連假 token 都借到 key，只准 server-to-server（/api/health）直連。
   'ecStatus',              // 前端版本檢查（只回版本號與旗標）
   'ecGetModules',          // 模組清單（公開，不含成員資料）
   'getDownstreamAccess',   // 下游入口開關狀態（不含成員資料）
@@ -293,7 +292,11 @@ module.exports = async function handler(req, res) {
       });
     }
     // 密碼同步只接受受信節點直接簽章／key，不可借用 proxy 的 key。
-    if (action === 'setPw' || action === 'verifyPw') return res.status(403).json({success:false,code:'UNSUPPORTED_ACTION',error:'不支援此操作'});
+    // 後端診斷（health/diagnose/checkSheets）只驗 API Key、唔驗領袖 token；一律唔經 proxy 代注入 key，
+    // 由 server-side /api/health 帶 key 查詢並只回非敏感摘要。
+    if (action === 'setPw' || action === 'verifyPw' || action === 'health' || action === 'diagnose' || action === 'checkSheets') {
+      return res.status(403).json({success:false,code:'UNSUPPORTED_ACTION',error:'不支援此操作'});
+    }
     if (troopConfig.apikey) payload.apikey = troopConfig.apikey;
 
     const controller = new AbortController();

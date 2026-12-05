@@ -143,7 +143,7 @@ function newSpreadsheet() {
 // ---------- hashPassword 兼容（SHA-256 hex） ----------
 function sha256Hex(p) { return crypto.createHash('sha256').update(String(p), 'utf8').digest('hex'); }
 
-function buildBackend() {
+function buildBackend(options = {}) {
   const ss = newSpreadsheet();
   const mailOutbox = [];
 
@@ -230,7 +230,9 @@ function buildBackend() {
   };
   globals.globalThis = globals;
 
-  const code = readFileSync(path.join(__dirname, '..', 'apps-script', 'Code.gs'), 'utf8');
+  const code = (options && typeof options.source === 'string')
+    ? options.source
+    : readFileSync(path.join(__dirname, '..', 'apps-script', 'Code.gs'), 'utf8');
   const sandbox = vm.createContext(globals);
   vm.runInContext(code, sandbox, { filename: 'Code.gs' });
   sandbox.__ss = ss;
