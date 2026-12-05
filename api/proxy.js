@@ -23,6 +23,31 @@ const SENSITIVE_ACTIONS = new Set([
   'opsRegistry'
 ]);
 
+// ── 公開 action 白名單（2026-12-05 資安修復：黑名單 → 白名單）─────────────────
+// 只有呢度列出嘅 action 可以由「完全冇 session token」嘅請求轉發落 leaf。
+// 背景：之前只用上面嘅黑名單擋，load／getConfig 唔在黑名單內，於是
+//   GET /api/proxy?action=load&troopId=0042
+// 會由 proxy 代匿名請求注入 server-side apikey（TROOP_<id>_APIKEY），leaf 見 key 啱就
+// 回傳全旅成員姓名／YMIS／小隊＋活動履歷＋進度（實測資料外洩）。key 本身冇外洩，
+// 但被代用；同一條 proxy 的 getLoginMode 有閘、load 冇閘，就係黑名單漏項造成。
+// 改白名單制：白名單以外嘅 action 一律要有 token，唔會再有「匿名但代注入 key」。
+const PUBLIC_ACTIONS = new Set([
+  'login',                 // 登入本身（登入後才有 token）
+  'superLogin',            // 只由 verifySuperAdminLogin 觸發，下面已有閘，不要移除
+  'apply',                 // 新成員申請帳戶
+  'requestPasswordReset',  // 忘記密碼（靠寄到登記電郵的驗證碼自行授權）
+  'confirmPasswordReset',  // 同上
+  'ecSigLogin',            // 上層 HMAC sig 換本 leaf token（授權嚟自 sig，由 GAS 重算驗證；假 sig 照樣被 GAS 拒絕）
+  'getLoginMode',          // 登入頁顯示系統狀態
+  'health',                // 健康檢查
+  'diagnose',              // 診斷
+  'checkSheets',           // 診斷
+  'ecStatus',              // 前端版本檢查（只回版本號與旗標）
+  'ecGetModules',          // 模組清單（公開，不含成員資料）
+  'getDownstreamAccess',   // 下游入口開關狀態（不含成員資料）
+  'submitFeedback'         // 問題回報（已由 handleSubmitFeedback 處理）
+]);
+
 // ── Scout Admin 統一回報（問題回報／意見回饋）─────────────────────────────
 // 中央管理員收件匣：目的地由伺服器端環境變數決定，同 /api/register 共用
 // _lib/scoutAdmin.js 嘅 getScoutAdminApiUrl()（動態讀取 + trim，相容
@@ -234,6 +259,21 @@ module.exports = async function handler(req, res) {
     }
 
     // 不可把伺服器注入的 key 當成瀏覽器訪客的授權。
+    //
+    // 白名單以外的所有 action 必須有有效 session token（2026-12-05 資安修復）。
+    // 只認「有冇 token」；token 是否有效最終仍由 leaf GS validateToken() 判斷。
+    // 呢道閘要放在注入 apikey 之前 —— 匿名請求永遠唔會借到 server key。
+    if (!PUBLIC_ACTIONS.has(action) && !payload.token) {
+      console.error(`[PROXY] refuse anonymous action=${action} troop=${troopId}`);
+      return res.status(401).json({
+        success: false,
+        code: 'no_credentials',
+        error: '需要登入'
+      });
+    }
+
+    // 多一層（不是唯一防線）：已知敏感 action 即使在白名單外被判 401 之後，
+    // 亦唔可以由匿名請求借 key。同上面白名單檢查一齊保留，兩者不衝突。
     //
     // 注意：唔可以淨係見到「冇 apikey」就攔。GAS 本身有向下兼容設計
     // （Code.gs：「若無 apikey 但有有效 token 也允許」），好多旅團部署咗

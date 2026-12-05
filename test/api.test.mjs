@@ -326,18 +326,46 @@ await check('proxy：冇 apikey 又冇 token → 401（真係零認證先攔）'
   } finally { restoreFetch(); }
 });
 
-await check('proxy：apikey 未設定但唔敏感的 action 照行（唔會整死唯讀面）', async () => {
+await check('proxy：apikey 未設定但已登入嘅 getConfig 照行（帶 token，唔會整死唯讀面）', async () => {
+  // 2026-12-05 白名單跟進：舊版用呢個 test 驗「匿名 getConfig 照行」，但 getConfig 係
+  // 登入後讀取，匿名借用 proxy 轉發本身就係黑名單漏項。保留原意（未設 key 嘅旅團
+  // 靠 session token 照常運作），樣本改為帶 token。
   clearEnv();
   process.env.TROOP_0082_BACKEND = 'https://script.google.com/macros/s/AKfycbREALXXXXXXXXXX/exec';
   let called = false;
-  stubFetch([['script.google.com', async () => { called = true; return { body: { success: true } }; }]]);
+  let seenBody = null;
+  stubFetch([['script.google.com', async (u, o) => {
+    called = true;
+    seenBody = o && o.body ? JSON.parse(o.body) : null;
+    return { body: { success: true } };
+  }]]);
   try {
     const handler = freshModule('../api/proxy.js');
     const res = mockRes();
-    await handler(mockReq({ method: 'POST', body: { troopId: '82', action: 'getConfig' } }), res);
+    await handler(mockReq({ method: 'POST', body: { troopId: '82', action: 'getConfig', token: 'valid-session' } }), res);
     assert.equal(res.statusCode, 200);
-    assert.ok(called);
+    assert.ok(called, '帶 token 嘅 getConfig 要照樣轉發去 GAS');
+    assert.ok(seenBody && !('apikey' in seenBody), '未設 TROOP_<id>_APIKEY 就唔應該憑空注入 apikey');
+    assert.equal(seenBody.token, 'valid-session');
   } finally { restoreFetch(); }
+});
+
+await check('proxy：匿名 getConfig 無論有冇設 apikey 都 401，而且唔打上游', async () => {
+  for (const withKey of [false, true]) {
+    clearEnv();
+    process.env.TROOP_0082_BACKEND = 'https://script.google.com/macros/s/AKfycbREALXXXXXXXXXX/exec';
+    if (withKey) process.env.TROOP_0082_APIKEY = 'sc_real_key';
+    let called = false;
+    stubFetch([['script.google.com', async () => { called = true; return { body: { success: true } }; }]]);
+    try {
+      const handler = freshModule('../api/proxy.js');
+      const res = mockRes();
+      await handler(mockReq({ method: 'POST', body: { troopId: '82', action: 'getConfig' } }), res);
+      assert.equal(res.statusCode, 401, `withKey=${withKey} 匿名 getConfig 必須 401`);
+      assert.equal(res.body.code, 'no_credentials');
+      assert.equal(called, false, `withKey=${withKey} 匿名 getConfig 唔可以打上游`);
+    } finally { restoreFetch(); }
+  }
 });
 
 await check('proxy：「找不到此帳號」唔會被掛「Sheet 缺工作表」提示（登入失敗≠後端斷線）', async () => {
@@ -446,10 +474,15 @@ await check('proxy：功能變數填咗 /a/<domain>/ 網址 → 使用相同部�
     stubFetch([['script.google.com', async (u) => { calledUrl = u; return { body: { success: true, members: [] } }; }]]);
     const handler = freshModule('../api/proxy.js');
     const res = mockRes();
-    await handler(mockReq({ method: 'POST', body: { troopId: '0082', action: 'load' } }), res);
+    await handler(mockReq({ method: 'POST', body: { troopId: '0082', action: 'load', token: 'valid-session' } }), res);
+    assert.equal(res.statusCode, 200, '帶 token 嘅 load 唔應該被白名單閘攔截');
     assert.ok(calledUrl.startsWith('https://script.google.com/macros/s/AKfycbWorkspaceNode01/exec'),
       '要打公開網址，實際：' + calledUrl);
     assert.ok(!calledUrl.includes('/a/scouting.org.hk/'), '唔可以帶 Workspace 網域段');
+    const parsedUrl = new URL(calledUrl);
+    assert.equal(parsedUrl.searchParams.get('action'), 'load');
+    assert.equal(parsedUrl.searchParams.get('token'), 'valid-session', 'load 必須帶登入 token');
+    assert.equal(parsedUrl.searchParams.get('apikey'), 'sc_ws_key', '上游照舊由 server 注入 apikey');
     assert.ok(!JSON.stringify(res.body).includes('sc_ws_key'), 'apikey 唔可以回前端');
     assert.ok(!JSON.stringify(res.body).includes('script.google.com'), 'BACKEND URL 唔可以落前端');
   } finally { restoreFetch(); }

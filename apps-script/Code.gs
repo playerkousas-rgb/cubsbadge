@@ -868,6 +868,25 @@ function mustChangePassword_(ymis){
   const t=getUsersTable(); const row=t?findUserRowByYmis(t,ymis):null;
   return !!(row && row.force_change_password);
 }
+// 2026-12-05 PDPO 跟進：getOtherBadges／getServiceRecords 嘅越權讀取閘。
+// 樣板＝scoutbadge handleParentAction 嘅 canSee 檢查（同 readTargetScoutId_）：
+//   · target_ymis 缺省／null／空白＝自己
+//   · 領袖（role level ≥ 40：branch_leader／group_leader／admin／super_admin）可讀任何人
+//   · 非領袖而目標 ≠ 自己 → 回 null，調用方回 success:false + code:403，唔回任何紀錄
+// 同 handleLoad／handleGetLogRecords 嘅活動履歷範圍一致：成員就算獲「授權勾選」（can_tick=true）
+// 亦只係寫入授權，唔等於領袖，仍然只可以讀自己。
+// 上游旅系統 server-to-server 簽章（handleSignedRequest）唔經呢度，維持原有授權模型。
+function readTargetYmis_(body,user,ymis){
+  const selfId=rowText_(ymis);
+  if(!selfId || !user) return null;
+  const rawTarget=body?body.target_ymis:null;
+  const target=(rawTarget===undefined||rawTarget===null||rowText_(rawTarget)==='')?selfId:rowText_(rawTarget);
+  if(getRoleLevel(user.role)>=40) return target;
+  if(target===selfId) return selfId;
+  // 領袖內部 L 編號登入不分大小寫；本人比對一致時統一用 token 入面嘅正規 ID 查表
+  if(/^L\d+$/i.test(target) && /^L\d+$/i.test(selfId) && target.toUpperCase()===selfId.toUpperCase()) return selfId;
+  return null;
+}
 function doGet(e){
   e=e||{};
   const params=e.parameter||{};
@@ -908,7 +927,12 @@ function doPost(e){
     // 先驗旅系統 sig；有效 sig 不受 ALLOW_LOCAL_LOGIN 影響。
     if(verifyLinkSig(e,body,rawBody)) return handleSignedRequest(action,body);
     const queryParams=(e&&e.parameter)||{};
-    const hasSigEnvelope=!!(queryParams.sig||queryParams.sts||queryParams.snonce||body.sig||body.sig_ts||body.sig_nonce);
+    // ecSigLogin 係另一套 EC envelope（body.payload + 單一 body.sig，無 sig_ts/sig_nonce），
+    // 會喺下面 ecRoute → ecSigLogin 用本節點 API_KEY 重算 HMAC 驗證（假 sig 一樣拒絕），
+    // 唔可以喺度當旅系統簽章誤擋。若夾雜任何旅系統簽章欄位（query sig/sts/snonce 或
+    // body sig_ts/sig_nonce）而 verifyLinkSig 又唔過，仍然一律拒絕，防混合格式繞過。
+    const hasLinkSigFields=!!(queryParams.sig||queryParams.sts||queryParams.snonce||body.sig_ts||body.sig_nonce);
+    const hasSigEnvelope=hasLinkSigFields||(action!=='ecSigLogin' && !!body.sig);
     if(hasSigEnvelope) return jsonResponse({success:false,error:'SIG 驗證失敗',code:'BAD_SIG'});
     if(body.token && ['changePassword','logout','login','apply','requestPasswordReset','confirmPasswordReset'].indexOf(action)<0){
       const tokenUser=validateToken(body.token);
@@ -927,8 +951,10 @@ function doPost(e){
     if(action==='login' && body.super_ticket && isSuperAdminId(body.login_id)) return handleLogin(body.login_id,body.password,body.super_ticket);
     // 直接入口閂口後，所有非簽名本地請求（包括 token／apikey 寫入）都拒絕。
     // 例外：保留帳號 token（cbs-super-v1-）照放行——登入後要救到嘢（載入資料／讀名單／
-    // 重設密碼／setLocalLogin 重開掣等），否則誤閂鎖死嘅旅團連救援都入唔到；一般 token 照舊被拒
-    if(!localLoginAllowed() && !isSuperAdminToken(body.token)) return jsonResponse(linkClosedResponse(action));
+    // 重設密碼／setLocalLogin 重開掣等），否則誤閂鎖死嘅旅團連救援都入唔到；一般 token 照舊被拒。
+    // ecSigLogin 係上游簽名換票入口（入面必須先過 HMAC sig 先派 token），關本地登入後仍要放行，
+    // 否則「直接入口已閂，只收上游 sig」會連上游換票都鎖死（CHANGE_LOG_v5.6 §驗收）。
+    if(!localLoginAllowed() && !isSuperAdminToken(body.token) && action!=='ecSigLogin') return jsonResponse(linkClosedResponse(action));
     // 下游入口狀態查詢（無需 token，上游可隨時查詢）
     if(action==='getDownstreamAccess') return handleGetDownstreamAccess();
     // 當同時帶 token 和 key，必須先檢查登入者權限，不能由 key 取代。
@@ -1040,7 +1066,11 @@ function doPost(e){
     }
     if(action==='getPendingRequests'){ if(getRoleLevel(user.role)<0) return jsonResponse({success:false,error:'權限不足'}); return handleGetPendingRequests(); }
     if(action==='reviewRequest'){ if(!canUserTick(user.role)) return jsonResponse({success:false,error:'權限不足，需領袖權限'}); return handleReviewRequest(body.request_id, body.decision, body.review_note, ymis, body.confirmed_date); }
-    if(action==='getOtherBadges'){ return handleGetOtherBadges(body.target_ymis||ymis); }
+    if(action==='getOtherBadges'){
+      const obTarget=readTargetYmis_(body,user,ymis);
+      if(obTarget===null) return jsonResponse({success:false,error:'無權查看其他成員的獎章',code:403});
+      return handleGetOtherBadges(obTarget);
+    }
     if(action==='getApplications'){ if(getRoleLevel(user.role)<40) return jsonResponse({success:false,error:'權限不足，需幼童軍領袖或以上角色'}); return handleGetApplications(); }
     if(action==='reviewApplication'){ if(getRoleLevel(user.role)<40) return jsonResponse({success:false,error:'權限不足'}); return handleReviewApplication(body.app_id,body.decision,body.review_note,user,body.temp_password); }
     if(action==='getConfig'){
@@ -1053,7 +1083,12 @@ function doPost(e){
     // resetPassword 支援 new_password（留空＝預設 1234）；權限改為「只可為自己可管理角色的用戶重設」
     if(action==='resetPassword'){ if(getRoleLevel(user.role)<40) return jsonResponse({success:false,error:'權限不足'}); return handleResetPassword(body.target_ymis,user,body.new_password||''); }
     if(action==='addServiceRecord'){ if(!canUserTick(user.role)) return jsonResponse({success:false,error:'權限不足'}); return handleAddServiceRecord(body.record,ymis); }
-    if(action==='getServiceRecords'){ return handleGetServiceRecords(body.target_ymis||ymis); }
+    if(action==='getServiceRecords'){
+      // 同 getOtherBadges：非領袖只可讀自己（缺省 target_ymis＝自己）。
+      const svcTarget=readTargetYmis_(body,user,ymis);
+      if(svcTarget===null) return jsonResponse({success:false,error:'無權查看其他成員的服務紀錄',code:403});
+      return handleGetServiceRecords(svcTarget);
+    }
     if(action==='getAuditLog'){ if(getRoleLevel(user.role)<40) return jsonResponse({success:false,error:'權限不足'}); return handleGetAuditLog(user); }
     if(action==='getApprovalHistory'){ if(getRoleLevel(user.role)<40) return jsonResponse({success:false,error:'權限不足'}); return handleGetApprovalHistory(); }
     if(action==='updateUserRole'){
@@ -2717,6 +2752,8 @@ function ecSigLogin(payload,sig){
   var sub=String(payload.sub||'').trim();
   var user=(/^\d{10}$/.test(sub)||/^L\d+/i.test(sub))? getUser(sub) : getUserByEmail(sub);
   if(!user) user=getUser(sub)||getUserByEmail(sub);
+  // 與 handleLogin 一致：上游 signSig 會將 sub 轉小寫（L0001 → l0001），內部 L 編號要大小寫相容
+  if(!user && /^L\d+$/i.test(sub)) user=getUser(sub.toUpperCase())||getUserByEmail(sub.toLowerCase());
   if(!user){ ecAccessLog(sub,payload.role,'sig','FAIL','no_such_account'); return jsonResponse({success:false,error:'本單位找不到此帳號（sub='+sub+'）'}); }
 
   var token=createToken(user.ymis);
